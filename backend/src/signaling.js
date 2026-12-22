@@ -176,6 +176,18 @@ export function createSignaling(httpServer, {
     rotateCode(session);
   };
 
+  // "Çıkar": cihazın erişimi kalıcı olarak kalkar.
+  const removeClient = (session, clientId) => {
+    for (const [token, client] of session.clients) {
+      if (client.id !== clientId) continue;
+      session.clients.delete(token);
+      if (client.socketId) io.to(client.socketId).emit('host_ended', { reason: 'kicked' });
+      // Ekran sekmesi haber almalı: yoksa atılan cihaza görüntü akmaya devam eder.
+      releaseClient(session, client);
+      rotateCode(session); // Ekrandaki kodu görmüş olabilir.
+    }
+  };
+
   // mDNS adaylarındaki "xxxx.local" yerine gerçek LAN IP'sini koyar (modem multicast'i engellerse).
   const withRealAddress = (candidate, ip) => {
     if (!injectRealCandidate || !ip || isLoopback(ip) || typeof candidate?.candidate !== 'string') return null;
@@ -268,9 +280,19 @@ export function createSignaling(httpServer, {
         }
         failures.delete(ip);
         clearGuard(session.pinGuard);
+        // Kendiliğinden geri katılan sekmenin sırrı eskimişse, kopukken oturuma başka bir sekme katılmış:
+        // oturumu ondan geri almasın; yalnızca kopukken basılan "Çıkar" uygulanır. (Kullanıcının kendi
+        // isteği, ör. yeniden "Ekranı Paylaş", oturumu yine alır.)
+        if (data.auto === true && data.resume) {
+          if (Array.isArray(data.kick)) data.kick.slice(0, 32).forEach((id) => removeClient(session, id));
+          return reply({ ok: false, error: 'replaced' });
+        }
         session.mediaSecret = newSecret();
       }
       clearTimeout(session.mediaTimer);
+      // Bağlantı kopukken basıldığı için sunucuya ulaşmayan "Durdur" ve "Çıkar" burada uygulanır.
+      if (data.revoke === true) revokeClients(session, 'stopped');
+      else if (Array.isArray(data.kick)) data.kick.slice(0, 32).forEach((id) => removeClient(session, id));
       // Aynı oturuma ikinci bir ekran bağlanırsa eskisini düşür.
       const previous = mediaSocket(session);
       if (previous && previous.id !== socket.id) previous.emit('host_ended', { reason: 'replaced' });
@@ -278,7 +300,10 @@ export function createSignaling(httpServer, {
       socket.data.role = 'media';
       socket.data.hostId = session.hostId;
       // Yayındaki sekmenin yerine henüz yayın yapmayan biri geldiyse basılı tuşlar bırakılsın.
-      if (session.sharing && data.sharing !== true) agentSocket(session)?.emit('media_lost', { reason: 'replaced' });
+      if (session.sharing && data.sharing !== true) {
+        agentSocket(session)?.emit('media_lost', { reason: 'replaced' });
+        for (const client of liveClients(session)) io.to(client.socketId).emit('media_lost', { reason: 'replaced' });
+      }
       session.sharing = data.sharing === true;
       agentSocket(session)?.emit('media_attached');
       publishHosts();
@@ -299,27 +324,23 @@ export function createSignaling(httpServer, {
       return session && session.mediaSocketId === socket.id ? session : null;
     };
 
-    on('media_stop', () => {
+    // Yanıt döner: ekran sekmesi ulaşmadığını anlarsa isteği yeniden katılırken tekrar iletir.
+    on('media_stop', (data, reply) => {
       const session = isMedia();
-      if (!session) return;
+      if (!session) return reply({ ok: false, error: 'not_media' });
       revokeClients(session, 'stopped');
       session.mediaSocketId = null;
       session.sharing = false;
       agentSocket(session)?.emit('media_lost', { reason: 'stopped' });
       publishHosts();
+      return reply({ ok: true });
     });
 
-    on('kick', ({ clientId }) => {
+    on('kick', ({ clientId }, reply) => {
       const session = isMedia();
-      if (!session) return;
-      for (const [token, client] of session.clients) {
-        if (client.id !== clientId) continue;
-        session.clients.delete(token);
-        if (client.socketId) io.to(client.socketId).emit('host_ended', { reason: 'kicked' });
-        // Ekran sekmesi haber almalı: yoksa atılan cihaza görüntü akmaya devam eder.
-        releaseClient(session, client);
-        rotateCode(session); // Ekrandaki kodu görmüş olabilir.
-      }
+      if (!session) return reply({ ok: false, error: 'not_media' });
+      removeClient(session, clientId);
+      return reply({ ok: true });
     });
 
     /* ---------- Kontrolcü ---------- */

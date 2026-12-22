@@ -286,9 +286,11 @@ test('ekran paylaşılmıyorken komut iletilmez', async () => {
   };
   // Sekme yenilendi: geri bağlandı ama henüz ekran yakalamıyor.
   const released = next(agent, 'media_lost'); // Basılı tuşlar bırakılsın.
+  const told = next(client, 'media_lost'); // Kontrolcü donmuş görüntüye bakmasın.
   const reloaded = await dial();
   await ask(reloaded, 'media_join', { hostId: reg.hostId, pin: reg.pin });
   await released;
+  assert.equal((await told).reason, 'replaced');
   await press();
   assert.equal(received.length, 0);
   await ask(reloaded, 'media_join', { hostId: reg.hostId, pin: reg.pin, sharing: true });
@@ -315,9 +317,55 @@ test('geri dönen ekran sekmesi, başkasının yanlış PIN denemelerinden etkil
   assert.equal((await ask(back, 'media_join', { hostId: reg.hostId, pin: reg.pin, resume })).ok, true);
 });
 
+test('kopukken başka sekme katıldıysa eski sekme oturumu geri alamaz; "Çıkar" yine uygulanır', async () => {
+  const { media, client, reg } = await fullSession();
+  const { resume, viewers } = await ask(media, 'media_join', { hostId: reg.hostId, pin: reg.pin, sharing: true });
+  media.close();
+  await settle();
+  const other = await dial();
+  assert.equal((await ask(other, 'media_join', { hostId: reg.hostId, pin: reg.pin, sharing: true })).ok, true);
+
+  const back = await dial();
+  const kicked = next(client, 'host_ended');
+  const join = { hostId: reg.hostId, pin: reg.pin, resume, sharing: true, auto: true, kick: [viewers[0].clientId] };
+  assert.equal((await ask(back, 'media_join', join)).error, 'replaced');
+  assert.equal((await kicked).reason, 'kicked');
+  assert.equal((await ask(back, 'media_stop')).error, 'not_media');
+  // Kullanıcının kendi isteğiyle (ör. yeniden "Ekranı Paylaş") eski sekme oturumu yine alır.
+  const replaced = next(other, 'host_ended');
+  assert.equal((await ask(back, 'media_join', { hostId: reg.hostId, pin: reg.pin, resume, sharing: true })).ok, true);
+  assert.equal((await replaced).reason, 'replaced');
+});
+
 test('aynı bağlantı yeniden kaydolursa eski oturum sahipsiz kalmaz', async () => {
   const agent = await dial();
   await ask(agent, 'agent_register', { agentToken: TOKEN });
   await ask(agent, 'agent_register', { agentToken: TOKEN });
   assert.equal(signaling._sessions.size, 1);
+});
+
+test('kopukken basılan "Çıkar" ve "Durdur" ekran geri katılırken uygulanır', async () => {
+  const { media, client, reg, token } = await fullSession();
+  const second = await dial();
+  const { resume, code } = await ask(media, 'media_join', { hostId: reg.hostId, pin: reg.pin, sharing: true });
+  const paired = await ask(second, 'client_join', { hostId: reg.hostId, code });
+  const { viewers } = await ask(media, 'media_join', { hostId: reg.hostId, resume, sharing: true });
+  assert.equal(viewers.length, 2);
+  media.close();
+  await settle();
+
+  const back = await dial();
+  assert.equal((await ask(back, 'media_stop')).error, 'not_media'); // Kopuk sekmenin tamponlanan isteği.
+  const kicked = next(client, 'host_ended');
+  const rejoin = await ask(back, 'media_join', { hostId: reg.hostId, resume, sharing: true, kick: [viewers[0].clientId] });
+  assert.equal((await kicked).reason, 'kicked');
+  assert.deepEqual(rejoin.viewers.map((v) => v.clientId), [viewers[1].clientId]);
+  assert.equal((await ask(await dial(), 'client_join', { hostId: reg.hostId, token })).error, 'need_code');
+
+  const stopped = next(second, 'host_ended');
+  const again = await ask(back, 'media_join', { hostId: reg.hostId, resume, revoke: true });
+  assert.equal((await stopped).reason, 'stopped');
+  assert.deepEqual(again.viewers, []);
+  assert.equal((await ask(await dial(), 'client_join', { hostId: reg.hostId, token: paired.token })).error, 'need_code');
+  assert.deepEqual(await ask(back, 'media_stop'), { ok: true });
 });

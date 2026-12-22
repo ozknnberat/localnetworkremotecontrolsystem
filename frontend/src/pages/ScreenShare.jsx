@@ -52,6 +52,9 @@ const ScreenShare = () => {
   const streamRef = useRef(null);
   const pinRef = useRef('');
   const resumeRef = useRef(''); // Kopunca PIN denemesi sayılmadan geri dönmek için.
+  // Sunucunun onaylamadığı "Durdur" / "Çıkar" (bağlantı kopukken basılmış olabilir): yeniden katılırken iletilir.
+  const pendingStopRef = useRef(false);
+  const pendingKicksRef = useRef(new Set());
   const hostIdRef = useRef(linkHostId);
   const iceRef = useRef([]);
   const profileRef = useRef(PROFILES[DEFAULT_PROFILE]);
@@ -81,11 +84,17 @@ const ScreenShare = () => {
     socket.emit('offer', { target: clientId, offer: peer.localDescription });
   }, [closePeer]);
 
-  const attachMedia = useCallback(async (pin) => {
+  // auto: kullanıcı bir şeye basmadan, bağlantı yenilenince kendiliğinden geri katılma.
+  const attachMedia = useCallback(async (pin, auto) => {
+    const revoke = pendingStopRef.current;
+    const kick = [...pendingKicksRef.current];
     const reply = await request('media_join', {
       hostId: hostIdRef.current, pin, resume: resumeRef.current || undefined, sharing: Boolean(streamRef.current),
+      revoke: revoke || undefined, kick: kick.length ? kick : undefined, auto: auto || undefined,
     });
     if (reply.ok) {
+      if (revoke) pendingStopRef.current = false;
+      kick.forEach((id) => pendingKicksRef.current.delete(id));
       pinRef.current = pin;
       resumeRef.current = reply.resume;
       hostIdRef.current = reply.hostId;
@@ -107,6 +116,23 @@ const ScreenShare = () => {
     if (!r.ok) { setWarning(ERRORS[r.error] ?? 'Bağlanılamadı.'); setPhase('need_pin'); }
   }, []);
 
+  // Elle PIN girişi. Bağlantıdaki oturum artık yoksa (program yeniden başlamış) PIN'le yeniden aranır.
+  const submitPin = async (pin) => {
+    let reply = await attachMedia(pin);
+    if (reply.error === 'no_session' && hostIdRef.current) {
+      hostIdRef.current = '';
+      reply = await attachMedia(pin);
+    }
+    showJoinError(reply);
+  };
+
+  // Aynı sekmeye yeni paylaşım bağlantısı yapıştırılırsa yalnızca # kısmı değişir: sayfayı baştan yükle.
+  useEffect(() => {
+    const reload = () => window.location.reload();
+    window.addEventListener('hashchange', reload);
+    return () => window.removeEventListener('hashchange', reload);
+  }, []);
+
   // Sayfa açılışında PIN linkte geldiyse otomatik bağlan. Elle girişte formun kendisi bağlanır;
   // burada yalnızca linkteki PIN denenir, yoksa girilen PIN'le yarışıp "PIN yanlış"a döndürür.
   useEffect(() => {
@@ -118,7 +144,8 @@ const ScreenShare = () => {
   }, [linkHostId, urlPin, attachMedia, showJoinError]);
 
   const stopSharing = useCallback(() => {
-    socket.emit('media_stop');
+    pendingStopRef.current = true;
+    request('media_stop').then((r) => { if (r.ok) pendingStopRef.current = false; });
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     [...peersRef.current.keys()].forEach(closePeer);
@@ -126,6 +153,15 @@ const ScreenShare = () => {
     setStats({});
     setPhase('ready');
   }, [closePeer]);
+
+  const kickViewer = async (clientId) => {
+    // Sunucuya ulaşılamasa bile görüntü hemen kesilsin.
+    closePeer(clientId);
+    setViewers((prev) => prev.filter((v) => v.clientId !== clientId));
+    pendingKicksRef.current.add(clientId);
+    const reply = await request('kick', { clientId });
+    if (reply.ok) pendingKicksRef.current.delete(clientId);
+  };
 
   const startSharing = async () => {
     setWarning('');
@@ -182,6 +218,10 @@ const ScreenShare = () => {
       // Aksi halde bağlantı yenilenince kendiliğinden yeniden bağlanır (ör. yerine açılan sekmeyi düşürür).
       pinRef.current = '';
       resumeRef.current = '';
+      pendingStopRef.current = false;
+      pendingKicksRef.current.clear();
+      // Oturum sunucuda kalmadıysa yeni PIN eski kimlikle denenmesin.
+      if (['no_session', 'agent_offline', 'stopped'].includes(reason)) hostIdRef.current = '';
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
       [...peersRef.current.keys()].forEach(closePeer);
@@ -190,7 +230,7 @@ const ScreenShare = () => {
     };
     const onReconnect = async () => {
       if (!pinRef.current) return;
-      const reply = await attachMedia(pinRef.current);
+      const reply = await attachMedia(pinRef.current, true);
       if (reply.error === 'timeout') return; // Sonraki bağlanışta yeniden denenir.
       if (!reply.ok) { onEnded({ reason: reply.error }); return; }
       const ids = new Set((reply.viewers ?? []).map((v) => v.clientId));
@@ -269,7 +309,7 @@ const ScreenShare = () => {
           onSubmit={(e) => {
             e.preventDefault();
             setPhase('joining');
-            attachMedia(pinInput).then(showJoinError);
+            submitPin(pinInput);
           }}
         >
           <h2 style={{ marginBottom: '0.5rem' }}>Bu Ekranı Paylaş</h2>
@@ -351,7 +391,7 @@ const ScreenShare = () => {
                 {v.deviceType} · {v.mode === 'gamer' ? 'Oyuncu' : 'Normal'} · {describe(stats[v.clientId])}
               </div>
             </div>
-            <button className="btn btn-secondary" style={{ padding: '0.5rem 0.75rem' }} onClick={() => socket.emit('kick', { clientId: v.clientId })}><UserX size={18} /> Çıkar</button>
+            <button className="btn btn-secondary" style={{ padding: '0.5rem 0.75rem' }} onClick={() => kickViewer(v.clientId)}><UserX size={18} /> Çıkar</button>
           </div>
         ))}
       </div>

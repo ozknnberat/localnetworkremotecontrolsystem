@@ -168,12 +168,22 @@ herhangi bir cihazdan (kodla) kontrol edilebilir.
 
 Oyuncu Modu'nda sürükle‑bırak düzenli sanal gamepad; tuş atamaları telefonda saklanır.
 
-Bilgisayardan kontrol ederken A–Z, rakam ve özel tuşlar fiziksel tuş olarak gider (hangi
-karakterin çıkacağını kontrol edilen makinenin klavye düzeni belirler). Noktalama
-işaretleri ile Türkçe Q'daki ğ, ü, ş, i, ö, ç tuşları ise **yazılan karakter** olarak
-gider; düzenler farklı olsa da doğru çıkar. Metin Windows/macOS'ta
-panodan yapıştırılır: kontrol edilen makinede panodaki yazı geri konur, ama kopyalanmış
-resim/dosya kaybolabilir.
+Bilgisayardan (fiziksel klavyeyle) kontrol ederken:
+
+- **Harf, rakam ve özel tuşlar tuş olarak gider**, basılı tutulunca tekrarlar. Harfte,
+  kontrol eden klavyede yazdığınız harfin tuşuna basılır (AZERTY, QWERTZ, Türkçe F de
+  doğru çalışır).
+- **Noktalama, işaretler ve ğ, ü, ş, ö, ç gibi harfler yazılan karakter olarak gider**
+  (rakam satırında Shift/AltGr ile çıkanlar da); düzenler farklı olsa da doğru çıkar.
+  Bu yüzden oyunda Shift+1 gibi birleşimler tuş olarak gitmez.
+- **Ctrl/Alt/⌘ kısayolları** harfte ve `-` `.` `,` işaretlerinde karaktere göre eşlenir;
+  yakınlaştırma (Ctrl+`+` / Ctrl+`=`) sayı takımının artısıyla gider (bu yüzden Word'deki
+  alt/üst simge kısayolu çalışmaz). Diğer noktalama kısayolları kontrol edilen makinenin
+  düzenine bağlıdır (Türkçe Q'da rakama dönebilir).
+- İstisna: kontrol edilen makine Türkçe Q iken İngilizce klavyenin `i` tuşu `ı` yazar.
+
+Metin Windows/macOS'ta çoğu karakter için panodan yapıştırılır: kontrol edilen makinede
+panodaki yazı geri konur, ama kopyalanmış resim/dosya kaybolabilir.
 
 ## En düşük gecikme için
 1. Kontrol edilen makineyi modeme **kabloyla**, telefonu **5 GHz** Wi‑Fi'ye bağlayın.
@@ -237,5 +247,5 @@ frontend/src/lib/stream.js  Yayın profilleri ve WebRTC ayarları
 ```bash
 npm run dev:backend    # 1. terminal (localhost:3001)
 npm run dev:frontend   # 2. terminal (https://localhost:3000)
-npm test               # backend testleri + lint
+npm test               # backend ve arayüz testleri + lint
 ```

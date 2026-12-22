@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { isShortcut, keyCodeFor, typesCharacter } from '../lib/keyboard';
 
 const LONG_PRESS_MS = 500;
 const TAP_SLOP = 10;
@@ -6,14 +7,10 @@ const SCROLL_STEP_TOUCH = 40;
 const SCROLL_STEP_WHEEL = 100;
 const DOUBLE_TAP_MS = 350;
 const DOUBLE_TAP_SLOP = 30;
-const PHYSICAL_KEY = /^(Key[A-Z]|Digit\d|Numpad\w+)$/;
-
-/**
- * Noktalama tuşlarının yeri klavye diline göre değişir ve nut.js bunları ABD düzenine göre basar
- * (Türkçe Q'da "i" tuşu "2" yazardı). Bu tuşlarda karakterin kendisi gönderilir; kısayollar tuş olarak kalır.
- */
-const typesCharacter = (e) => e.key.length === 1 && e.key !== ' ' && !PHYSICAL_KEY.test(e.code)
-  && !e.metaKey && (e.getModifierState('AltGraph') || (!e.ctrlKey && !e.altKey));
+const MODIFIER_CODE = /^(Shift|Control|Alt|Meta)/;
+const MODIFIER_KEY = /^(Shift|Control|Alt|AltGraph|Meta|CapsLock)$/;
+const IS_MAC = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '');
+const IS_WINDOWS = /^Win/.test(globalThis.navigator?.platform ?? '');
 
 /** Videonun üzerindeki noktayı ekran yüzdesine çevirir; object-fit: contain'in siyah bantlarını hesaba katar. */
 const toPercent = (video, clientX, clientY) => {
@@ -42,6 +39,9 @@ const RemoteSurface = ({ videoRef, containerRef, pointerEnabled, dragMode, onSen
   const latest = useRef(null);
   const wheelRest = useRef(0);
   const lastTap = useRef(null);
+  const pressed = useRef(new Map()); // fiziksel kod -> yollanan kod; bırakırken aynısı gitmeli.
+  const dead = useRef(false); // Ölü tuş (^ ´ ~) basıldı, sonucu bekleniyor.
+  const composing = useRef(false); // Bu basışın karakterleri keypress olayıyla gelecek.
 
   const send = (action, x, y) => {
     const point = videoRef.current && toPercent(videoRef.current, x, y);
@@ -181,23 +181,99 @@ const RemoteSurface = ({ videoRef, containerRef, pointerEnabled, dragMode, onSen
 
   // Sekme odağı kaybederse keyup gelmez; uzaktaki tuşlar basılı kalmasın.
   useEffect(() => {
-    const release = () => onSend({ type: 'release_all' });
-    const onHide = () => { if (document.hidden) release(); };
-    window.addEventListener('blur', release);
+    const releaseAll = () => {
+      // Alt+Tab, ⌘+Tab: tek başına bırakılan Alt/Win karşıda menü açar; araya Ctrl girince açmaz.
+      if ([...pressed.current.values()].some((c) => /^(Alt|Meta)/.test(c))) {
+        onSend({ type: 'keyboard', action: 'keydown', code: 'ControlLeft' });
+        onSend({ type: 'keyboard', action: 'keyup', code: 'ControlLeft' });
+      }
+      pressed.current.clear();
+      onSend({ type: 'release_all' });
+    };
+    const onHide = () => { if (document.hidden) releaseAll(); };
+    window.addEventListener('blur', releaseAll);
     document.addEventListener('visibilitychange', onHide);
     return () => {
-      window.removeEventListener('blur', release);
+      window.removeEventListener('blur', releaseAll);
       document.removeEventListener('visibilitychange', onHide);
     };
   }, [onSend]);
 
-  const onKey = (action) => (e) => {
+  const release = (physical) => {
+    onSend({ type: 'keyboard', action: 'keyup', code: pressed.current.get(physical) ?? physical });
+    pressed.current.delete(physical);
+  };
+
+  const tapKey = (code) => {
+    onSend({ type: 'keyboard', action: 'keydown', code });
+    onSend({ type: 'keyboard', action: 'keyup', code });
+  };
+
+  // Mac'te işaret Option ile yazılır: karşıda Alt basılı kalmasın. Yalnız bırakılan Alt menü açar,
+  // araya Ctrl girince açmaz.
+  const releaseAlt = () => {
+    const alts = [...pressed.current].filter(([, sent]) => sent.startsWith('Alt'));
+    if (!alts.length) return;
+    tapKey('ControlLeft');
+    alts.forEach(([physical]) => release(physical));
+  };
+
+  const onKeyDown = (e) => {
+    composing.current = false;
     if (!e.code) return; // Mobil sanal klavye: metin kutusu ilgilenir.
+    // Ölü tuş karşıya gitmez: sonucu (â, ^, birleşmezse "^b") sonraki basışta gelir ve metin olarak
+    // yollanır; böylece karşının klavye düzeni fark etmez. Ctrl/⌘ ile basılınca ölü tuş değil kısayoldur
+    // (ör. Türkçe Q'da Ctrl+Shift+3); Mac'te ölü tuşlar Option ile de basılır.
+    if (e.key === 'Dead' && (!isShortcut(e) || (IS_MAC && !e.ctrlKey && !e.metaKey))) {
+      if (IS_MAC) releaseAlt(); // Option ile ölü tuş: karşıda Alt basılı kalmasın.
+      // Windows'ta ikinci ölü tuş "^^" yazıp bekleyeni bitirir; o da keypress ile gelir.
+      composing.current = IS_WINDOWS && dead.current;
+      dead.current = !composing.current;
+      return;
+    }
+    if (dead.current && !MODIFIER_KEY.test(e.key)) {
+      dead.current = false;
+      // Ölü tuştan Backspace ile vazgeçmek karşıda gerçek bir harfi silmesin.
+      if (e.key === 'Backspace' && !isShortcut(e)) { e.preventDefault(); return; }
+      // Windows'ta bu karakterler keypress ile gelir; preventDefault onu engellerdi.
+      composing.current = IS_WINDOWS && !isShortcut(e) && (e.key.length === 1 || e.key === 'Enter');
+      if (composing.current) return;
+    }
     e.preventDefault();
-    if (e.repeat) return;
-    // Bırakma olayı her zaman tuş olarak gider: basılmamış tuşu bırakmak etkisizdir, takılı tuş ise değil.
-    if (action === 'keydown' && typesCharacter(e)) onSend({ type: 'text', text: e.key });
-    else onSend({ type: 'keyboard', action, code: e.code });
+    // macOS Caps Lock'u açarken yalnız keydown, kapatırken yalnız keyup yollar: ikisi de birer basış.
+    if (IS_MAC && e.code === 'CapsLock') { tapKey(e.code); return; }
+    const repeat = e.repeat ? { repeat: true } : {}; // Basılı tutulan tuş karşıda da tekrarlasın.
+    if (typesCharacter(e, IS_MAC)) {
+      if (IS_MAC && e.altKey) releaseAlt();
+      onSend({ type: 'text', text: e.key, ...repeat });
+      return;
+    }
+    // Keyup gelmeden yeniden basıldıysa (macOS'ta ⌘ basılıyken olur) önce bırak.
+    if (!e.repeat && pressed.current.has(e.code)) release(e.code);
+    // Karşıya basış olarak gitmemiş bir tuşun tekrarı (ölü tuşla birleşen harf basılı tutuluyor, odak
+    // tuş basılıyken geldi) ilk basış sayılır; yoksa ajan tekrarı yok sayar.
+    const held = e.repeat ? pressed.current.get(e.code) : undefined;
+    const code = held ?? keyCodeFor(e);
+    pressed.current.set(e.code, code);
+    onSend({ type: 'keyboard', action: 'keydown', code, ...(held ? repeat : {}) });
+  };
+
+  // Ölü tuştan sonraki karakterler. Metin kutularındaki yazıya dokunulmaz (keypress onlardan da yükselir).
+  const onKeyPress = (e) => {
+    if (!composing.current || e.target.tagName === 'INPUT') return;
+    e.preventDefault();
+    if (e.key === 'Enter') tapKey(e.code);
+    else onSend({ type: 'text', text: e.key });
+  };
+
+  // Bırakma olayı her zaman tuş olarak gider: basılmamış tuşu bırakmak etkisizdir, takılı tuş ise değil.
+  const onKeyUp = (e) => {
+    if (!e.code) return;
+    e.preventDefault();
+    if (IS_MAC && e.code === 'CapsLock') { tapKey(e.code); return; }
+    release(e.code);
+    // macOS, ⌘ basılıyken bırakılan tuşların keyup olayını göndermez.
+    if (e.key === 'Meta') [...pressed.current.keys()].filter((c) => !MODIFIER_CODE.test(c)).forEach(release);
   };
 
   const pointerProps = pointerEnabled
@@ -209,8 +285,9 @@ const RemoteSurface = ({ videoRef, containerRef, pointerEnabled, dragMode, onSen
       ref={containerRef}
       tabIndex={0}
       className={className}
-      onKeyDown={onKey('keydown')}
-      onKeyUp={onKey('keyup')}
+      onKeyDown={onKeyDown}
+      onKeyPress={onKeyPress}
+      onKeyUp={onKeyUp}
       onContextMenu={(e) => e.preventDefault()}
     >
       <div className="surface-video" {...pointerProps}>

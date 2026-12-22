@@ -90,3 +90,40 @@ test('releaseEverything bekleyen komutları atar ve herkesin bastığını bıra
   await input.releaseEverything();
   assert.deepEqual(log, ['W down', 'button left down', 'W up', 'button left up']);
 });
+
+test('basılı tutulan tuş tekrarlanır ama sürücü yetişemezse birikmez', async () => {
+  const log = [];
+  const driver = recorder(log);
+  const input = createInput(driver);
+  const key = (action, repeat) => input.handle('a', { type: 'keyboard', code: 'Backspace', action, repeat });
+  key('keydown');
+  key('keydown', true);
+  await settle();
+  key('keyup');
+  await settle();
+  assert.deepEqual(log, ['Backspace down', 'Backspace down', 'Backspace up']);
+  log.length = 0;
+  key('keydown', true); // Tutulmayan tuşun tekrarı onu yeniden bastırmaz.
+  await settle();
+  assert.deepEqual(log, []);
+  driver.text = async (t) => { await new Promise((r) => setTimeout(r, 30)); log.push(`text ${t}`); };
+  for (let i = 0; i < 10; i++) { // Araya fare hareketleri girse de birikmez.
+    input.handle('a', { type: 'text', text: 'ş', repeat: true });
+    input.handle('a', { type: 'interaction', action: 'move', x: i, y: 0 });
+  }
+  await new Promise((r) => setTimeout(r, 150));
+  assert.deepEqual(log, ['text ş', 'text ş']); // Uygulanmakta olan + sırada bekleyen tek tekrar.
+});
+
+test('ayrılan ya da çıkarılan istemcinin bekleyen komutları uygulanmaz, bastığı bırakılır', async () => {
+  const log = [];
+  const driver = recorder(log);
+  driver.text = async (t) => { await new Promise((r) => setTimeout(r, 30)); log.push(`text ${t}`); };
+  const input = createInput(driver);
+  input.handle('a', { type: 'gamepad_key', key: 'W', state: 'pressed' });
+  for (let i = 0; i < 20; i++) input.handle('a', { type: 'text', text: `${i}` });
+  input.handle('b', { type: 'text', text: 'b' });
+  await new Promise((r) => setTimeout(r, 5)); // İlk metin yazılıyor.
+  await input.releaseAll('a');
+  assert.deepEqual(log, ['W down', 'text 0', 'text b', 'W up']);
+});

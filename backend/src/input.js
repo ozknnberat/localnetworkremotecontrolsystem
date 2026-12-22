@@ -77,9 +77,12 @@ export function createInput(driver) {
       case 'scroll':
         await driver.scroll(data.steps);
         break;
-      case 'key':
-        await toggle(clientId, `key:${data.key}`, data.down);
+      case 'key': {
+        const id = `key:${data.key}`;
+        if (!data.repeat) await toggle(clientId, id, data.down);
+        else if (held.get(clientId)?.has(id)) await apply(id, true); // Basılı tutulan tuşun tekrarı.
         break;
+      }
       case 'text':
         await typeText(data.text);
         break;
@@ -123,7 +126,8 @@ export function createInput(driver) {
     }
     if (raw.type === 'keyboard') {
       const key = keyFromCode(raw.code);
-      return key && { type: 'key', key, down: raw.action === 'keydown' };
+      const down = raw.action === 'keydown';
+      return key && { type: 'key', key, down, repeat: down && raw.repeat === true };
     }
     if (raw.type === 'gamepad_key') {
       const key = keyFromName(raw.key);
@@ -131,7 +135,7 @@ export function createInput(driver) {
     }
     if (raw.type === 'text') {
       if (typeof raw.text !== 'string' || !raw.text) return null;
-      return { type: 'text', text: raw.text.slice(0, MAX_TEXT) };
+      return { type: 'text', text: raw.text.slice(0, MAX_TEXT), repeat: raw.repeat === true };
     }
     if (raw.type === 'release_all') return { type: 'release_all' };
     return null;
@@ -142,6 +146,10 @@ export function createInput(driver) {
       const data = normalize(raw);
       if (!data) return false;
       const last = queue.at(-1);
+      // Sürücü yetişemezse tuş tekrarları birikmesin: sırada aynısı bekliyorsa (araya fare hareketi
+      // girmiş olsa da) yenisini atla.
+      if (data.repeat && queue.some((q) => q.clientId === clientId && q.data.repeat
+        && q.data.key === data.key && q.data.text === data.text)) return true;
       // Sırada bekleyen eski fare konumunun yerine yenisini koy: gecikme birikmesin.
       if (data.action === 'move' && last?.clientId === clientId && last.data.action === 'move') {
         last.data = data;
@@ -151,7 +159,9 @@ export function createInput(driver) {
       drain();
       return true;
     },
+    /** İstemci ayrıldı ya da çıkarıldı: bekleyen komutları uygulanmaz, bastıkları bırakılır. */
     releaseAll(clientId) {
+      for (let i = queue.length - 1; i >= 0; i--) if (queue[i].clientId === clientId) queue.splice(i, 1);
       queue.push({ clientId, data: { type: 'release_all' } });
       return drain();
     },

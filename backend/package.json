@@ -9,7 +9,7 @@
     "relay": "node index.js relay",
     "agent": "node index.js agent",
     "dev": "node index.js local --dev",
-    "test": "node --test test/*.test.js"
+    "test": "node --test"
   },
   "keywords": [],
   "author": "",
