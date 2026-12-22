@@ -1,20 +1,29 @@
 {
   "name": "backend",
   "version": "1.0.0",
-  "description": "",
+  "description": "Yerel ağ uzaktan kontrol sunucusu",
   "main": "index.js",
   "type": "module",
   "scripts": {
-    "start": "node index.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node index.js local",
+    "relay": "node index.js relay",
+    "agent": "node index.js agent",
+    "dev": "node index.js local --dev",
+    "test": "node --test test/*.test.js"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "dependencies": {
     "@nut-tree-fork/nut-js": "^4.2.6",
-    "cors": "^2.8.6",
-    "express": "^5.2.1",
-    "socket.io": "^4.8.3"
+    "express": "^5.3.0",
+    "selfsigned": "^5.5.0",
+    "socket.io": "^4.8.4",
+    "socket.io-client": "^4.8.4"
+  },
+  "devDependencies": {},
+  "private": true,
+  "engines": {
+    "node": ">=20.11"
   }
 }

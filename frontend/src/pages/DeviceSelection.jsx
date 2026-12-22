@@ -1,13 +1,11 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Smartphone, Tablet, Monitor } from 'lucide-react';
-import { useSocket } from '../context/SocketContext';
 
 const DeviceSelection = () => {
   const [selectedDevice, setSelectedDevice] = useState(null);
   const location = useLocation();
   const navigate = useNavigate();
-  const { registerUser } = useSocket();
   
   const { username, intention, targetHost } = location.state || { username: 'Misafir', intention: 'client' };
 
@@ -15,14 +13,8 @@ const DeviceSelection = () => {
     setSelectedDevice(device);
     
     setTimeout(() => {
-      if (intention === 'host') {
-        registerUser(username, device, intention);
-        navigate('/host');
-      } else {
-        // Pass to ModeSelection without registering yet (registering happens in ModeSelection)
-        navigate('/mode-selection', { state: { username, intention, device, targetHost } });
-      }
-    }, 500);
+      navigate('/mode-selection', { state: { username, intention, device, targetHost } });
+    }, 200);
   };
 
   return (

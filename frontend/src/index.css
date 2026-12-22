@@ -1,5 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-
 :root {
   --bg-main: #131924;
   --bg-card: #232a3b;
@@ -22,7 +20,8 @@
 }
 
 body {
-  font-family: 'Inter', sans-serif;
+  /* İnternetsiz çalışsın diye dışarıdan font yüklenmez. */
+  font-family: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   background-color: var(--bg-main);
   color: var(--text-main);
   min-height: 100vh;
@@ -239,4 +238,210 @@ h1, h2, h3, h4 {
   flex: 1;
   display: flex;
   flex-direction: column;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn:focus-visible,
+.tool:focus-visible,
+.device-card:focus-visible {
+  outline: 2px solid var(--accent-blue);
+  outline-offset: 2px;
+}
+
+.btn-danger {
+  background-color: transparent;
+  color: #f87171;
+  border: 1px solid #ef4444;
+}
+
+.btn-danger:hover {
+  background-color: rgba(239, 68, 68, 0.15);
+}
+
+a.btn {
+  text-decoration: none;
+}
+
+.offline-bar {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 5000;
+  padding: 0.4rem;
+  text-align: center;
+  font-size: 0.875rem;
+  background: #92400e;
+}
+
+.notice {
+  padding: 0.75rem 1rem;
+  margin-bottom: 1.5rem;
+  border: 1px solid #b45309;
+  border-radius: 8px;
+  background: rgba(180, 83, 9, 0.15);
+  font-size: 0.9rem;
+}
+
+/* Host: davet kutusu */
+.invite {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.5rem;
+  align-items: center;
+  padding: 1.25rem;
+  margin-bottom: 1.5rem;
+  border-radius: 8px;
+  background: var(--bg-card-hover);
+}
+
+.invite-qr {
+  line-height: 0;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.pair-code {
+  margin-bottom: 0.75rem;
+  font-size: 2rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  font-variant-numeric: tabular-nums;
+}
+
+.viewer-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--border-color);
+}
+
+/* İstemci: uzak ekran */
+.client-page {
+  height: 100vh;
+  height: 100dvh;
+  padding: 1rem;
+}
+
+.client-page.immersive {
+  position: fixed;
+  inset: 0;
+  padding: 0;
+}
+
+.surface {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: black;
+  border-radius: 8px;
+  outline: none;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.surface input {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.immersive .surface,
+.surface:fullscreen {
+  border-radius: 0;
+}
+
+.surface-video,
+.surface-video video {
+  width: 100%;
+  height: 100%;
+}
+
+.surface-video video {
+  display: block;
+  object-fit: contain;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.surface.live .surface-video video {
+  visibility: visible;
+}
+
+.surface-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.toolbar {
+  position: absolute;
+  top: max(0.75rem, env(safe-area-inset-top));
+  left: max(0.75rem, env(safe-area-inset-left));
+  z-index: 4500;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.tool {
+  display: inline-flex;
+  padding: 0.6rem;
+  color: white;
+  background: rgba(35, 42, 59, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.tool[aria-pressed='true'] {
+  background: var(--accent-blue);
+}
+
+.stats {
+  padding: 0.3rem 0.6rem;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  background: rgba(0, 0, 0, 0.7);
+  border-radius: 6px;
+}
+
+.code-input {
+  width: 100%;
+  text-align: center;
+  font-size: 1.75rem;
+  letter-spacing: 0.3em;
+}
+
+.text-panel {
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 3100;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  background: var(--bg-card);
+}
+
+.key-row {
+  display: flex;
+  gap: 0.4rem;
+  overflow-x: auto;
+  touch-action: pan-x;
+}
+
+.key-row .btn {
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
 }

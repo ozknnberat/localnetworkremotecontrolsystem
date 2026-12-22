@@ -1,30 +1,20 @@
-import React from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { Gamepad2, MousePointer2, ArrowLeft } from 'lucide-react';
-import { useSocket } from '../context/SocketContext';
 
 const ModeSelection = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { registerUser } = useSocket();
 
   // Retrieve state passed from DeviceSelection
   const { username, intention, device, targetHost } = location.state || {};
 
   if (!username) {
-    // Fallback if accessed directly
-    navigate('/');
-    return null;
+    return <Navigate to="/" replace />;
   }
 
   const handleModeSelect = (mode) => {
-    // Register user with their selected mode as part of context (or just pass via state)
-    // Mode can be 'gamer' or 'user'
-    registerUser(username, device, intention); // intention is 'client'
-
-    // Navigate to specific Host or AvailableHosts
     if (targetHost) {
-      navigate(`/client/${targetHost}`, { state: { mode, device } });
+      navigate(`/client/${targetHost}`, { state: { username, mode, device } });
     } else {
       navigate('/available-hosts', { state: { username, intention, device, mode } });
     }
@@ -51,7 +41,7 @@ const ModeSelection = () => {
           >
             <MousePointer2 size={48} className="device-icon" />
             <span style={{ fontWeight: 500, fontSize: '1.1rem' }}>Normal Kullanım</span>
-            <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Sadece izle ve tıkla</span>
+            <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Fare, kaydırma ve klavye</span>
           </div>
 
           <div 

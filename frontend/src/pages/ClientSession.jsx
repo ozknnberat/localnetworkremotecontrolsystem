@@ -1,286 +1,270 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { useParams, useNavigate, useLocation } from 'react-router-dom';
-import { ArrowLeft, Maximize } from 'lucide-react';
-import { useSocket } from '../context/SocketContext';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Activity, ArrowLeft, Hand, Keyboard, Maximize, Volume2, VolumeX } from 'lucide-react';
+import RemoteSurface from '../components/RemoteSurface';
+import TextPanel from '../components/TextPanel';
 import VirtualGamepad from '../components/VirtualGamepad';
+import { accessToken, inviteCode } from '../lib/credentials';
+import { request, socket } from '../lib/socket';
+import { createStatsReader } from '../lib/stream';
+
+const MESSAGES = {
+  no_host: 'Bu yayın artık açık değil. Host bilgisayarda yayını başlatıp yeni QR kodu okutun.',
+  locked: 'Çok fazla yanlış deneme yapıldı. Birkaç dakika sonra tekrar deneyin.',
+  timeout: 'Sunucu yanıt vermedi. Aynı Wi-Fi ağında olduğunuzu kontrol edin.',
+  server_error: 'Sunucuda bir hata oluştu. Terminal penceresine bakın.',
+  stopped: 'Host yayını durdurdu.',
+  offline: 'Host bilgisayarla bağlantı kesildi.',
+  kicked: 'Host bu cihazı oturumdan çıkardı.',
+  replaced: 'Bu oturum başka bir sekmede ya da yeni bir yayında açıldı.',
+};
+
+// Katılma istekleri sırayla gider: anahtar tek kullanımlık olduğundan ikinci istek ilkinin jetonunu beklemeli.
+let lastJoin = Promise.resolve();
+
+const isTouchDevice = () => window.matchMedia('(pointer: coarse)').matches;
 
 const ClientSession = () => {
   const { hostId } = useParams();
   const navigate = useNavigate();
-  const location = useLocation();
-  const { socket } = useSocket();
-  const { mode, device } = location.state || {};
+  const { username, mode, device } = useLocation().state ?? {};
+  const isGamer = mode === 'gamer' && (device === 'Telefon' || device === 'Tablet');
+  const [touch] = useState(isTouchDevice);
+
+  // joining | need_code | waiting | live | lost | ended
+  const [phase, setPhase] = useState('joining');
+  const [message, setMessage] = useState('');
+  const [code, setCode] = useState('');
+  const [immersive, setImmersive] = useState(isGamer);
+  const [dragMode, setDragMode] = useState(false);
+  const [showKeyboard, setShowKeyboard] = useState(false);
+  const [showStats, setShowStats] = useState(false);
+  const [stats, setStats] = useState(null);
+  const [hasAudio, setHasAudio] = useState(false);
+  const [audioOn, setAudioOn] = useState(false);
+
   const videoRef = useRef(null);
-  const peerRef = useRef(null);
+  const audioRef = useRef(null);
   const containerRef = useRef(null);
-  const [isConnected, setIsConnected] = useState(false);
-  const isGamerOnMobile = mode === 'gamer' && (device === 'Telefon' || device === 'Tablet');
+  const peerRef = useRef(null);
+  const endedRef = useRef(false);
+  const iceRef = useRef([]);
 
-  useEffect(() => {
-    if (!socket || !hostId) return;
-
-    const peer = new RTCPeerConnection({
-      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
-    });
-    peerRef.current = peer;
-
-    peer.ontrack = (event) => {
-      if (videoRef.current) {
-        videoRef.current.srcObject = event.streams[0];
-        videoRef.current.play().catch(err => console.error(err));
-        setIsConnected(true);
-      }
-    };
-
-    peer.onicecandidate = (event) => {
-      if (event.candidate) {
-        socket.emit('ice_candidate', { target: hostId, candidate: event.candidate });
-      }
-    };
-
-    socket.on('offer', async ({ sender, offer }) => {
-      if (sender === hostId) {
-        await peer.setRemoteDescription(new RTCSessionDescription(offer));
-        const answer = await peer.createAnswer();
-        await peer.setLocalDescription(answer);
-        socket.emit('answer', { target: hostId, answer });
-      }
-    });
-
-    socket.on('ice_candidate', async ({ sender, candidate }) => {
-      if (sender === hostId) {
-        await peer.addIceCandidate(new RTCIceCandidate(candidate));
-      }
-    });
-
-    const joinAsViewer = () => {
-      if (socket.id) {
-        socket.emit('remote_control', { type: 'viewer_join', target: hostId, viewerId: socket.id });
-      }
-    };
-
-    if (socket.id) {
-      joinAsViewer();
-    } else {
-      socket.on('connect', joinAsViewer);
-    }
-
-    return () => {
-      socket.off('offer');
-      socket.off('ice_candidate');
-      socket.off('connect', joinAsViewer);
-      peer.close();
-    };
-  }, [socket, hostId]);
-
-  useEffect(() => {
-    const handleContextMenu = (e) => e.preventDefault();
-    document.addEventListener('contextmenu', handleContextMenu);
-    return () => document.removeEventListener('contextmenu', handleContextMenu);
+  const send = useCallback((data) => {
+    // Kopukken biriken eski tuşlar, bağlantı gelince topluca basılmasın.
+    if (socket.connected) socket.emit('remote_control', data);
   }, []);
 
-  const touchState = useRef({
-    startX: 0, startY: 0,
-    moved: false,
-    tapCount: 0,
-    tapTimeout: null,
-    longPressTimeout: null
-  });
-  
-  const moveRequestRef = useRef(null);
-
-  const getPercentage = (clientX, clientY) => {
-    if (!videoRef.current) return { x: 0, y: 0 };
-    const rect = videoRef.current.getBoundingClientRect();
-    const x = ((clientX - rect.left) / rect.width) * 100;
-    const y = ((clientY - rect.top) / rect.height) * 100;
-    return { x: Math.max(0, Math.min(100, x)), y: Math.max(0, Math.min(100, y)) };
-  };
-
-  const handleMouseMove = (e) => {
-    if (!socket || !isConnected) return;
-    if (moveRequestRef.current) return;
-    
-    moveRequestRef.current = requestAnimationFrame(() => {
-      const { x, y } = getPercentage(e.clientX, e.clientY);
-      socket.emit('remote_control', { target: hostId, type: 'interaction', action: 'move', x, y, viewerId: socket?.id });
-      moveRequestRef.current = null;
-    });
-  };
-
-  const handleMouseDown = (e) => {
-    if (!socket || !isConnected) return;
-    const { x, y } = getPercentage(e.clientX, e.clientY);
-    const action = e.button === 2 ? 'right_mouse_down' : 'mouse_down';
-    socket.emit('remote_control', { target: hostId, type: 'interaction', action, x, y, viewerId: socket?.id });
-  };
-
-  const handleMouseUp = (e) => {
-    if (!socket || !isConnected) return;
-    const { x, y } = getPercentage(e.clientX, e.clientY);
-    const action = e.button === 2 ? 'right_mouse_up' : 'mouse_up';
-    socket.emit('remote_control', { target: hostId, type: 'interaction', action, x, y, viewerId: socket?.id });
-  };
-
-  const handleTouchStart = (e) => {
-    if (!socket || !isConnected || e.touches.length !== 1) return;
-    const touch = e.touches[0];
-    touchState.current.startX = touch.clientX;
-    touchState.current.startY = touch.clientY;
-    touchState.current.moved = false;
-
-    const { x, y } = getPercentage(touch.clientX, touch.clientY);
-    socket.emit('remote_control', { target: hostId, type: 'interaction', action: 'move', x, y, viewerId: socket?.id });
-
-    clearTimeout(touchState.current.longPressTimeout);
-    touchState.current.longPressTimeout = setTimeout(() => {
-      if (!touchState.current.moved) {
-        socket.emit('remote_control', { target: hostId, type: 'interaction', action: 'right_click', x, y, viewerId: socket?.id });
-        touchState.current.moved = true; // Prevent click on end
-      }
-    }, 500);
-  };
-
-  const handleTouchMove = (e) => {
-    if (!socket || !isConnected || e.touches.length !== 1) return;
-    const touch = e.touches[0];
-    const dx = Math.abs(touch.clientX - touchState.current.startX);
-    const dy = Math.abs(touch.clientY - touchState.current.startY);
-
-    if (dx > 10 || dy > 10) {
-      touchState.current.moved = true;
-      clearTimeout(touchState.current.longPressTimeout);
-      
-      if (moveRequestRef.current) return;
-      moveRequestRef.current = requestAnimationFrame(() => {
-        const { x, y } = getPercentage(touch.clientX, touch.clientY);
-        socket.emit('remote_control', { target: hostId, type: 'interaction', action: 'move', x, y, viewerId: socket?.id });
-        moveRequestRef.current = null;
+  const join = useCallback(async (typedCode) => {
+    lastJoin = lastJoin.then(async () => {
+      const result = await request('client_join', {
+        hostId, username, deviceType: device, mode,
+        token: accessToken.get(hostId), code: typedCode || inviteCode.get(hostId),
       });
-    }
-  };
-
-  const handleTouchEnd = (e) => {
-    clearTimeout(touchState.current.longPressTimeout);
-    if (!touchState.current.moved) {
-      const touch = e.changedTouches[0];
-      const { x, y } = getPercentage(touch.clientX, touch.clientY);
-      
-      touchState.current.tapCount++;
-      if (touchState.current.tapCount === 1) {
-        touchState.current.tapTimeout = setTimeout(() => {
-          touchState.current.tapCount = 0;
-          socket.emit('remote_control', { target: hostId, type: 'interaction', action: 'click', x, y, viewerId: socket?.id });
-        }, 250);
-      } else if (touchState.current.tapCount === 2) {
-        clearTimeout(touchState.current.tapTimeout);
-        touchState.current.tapCount = 0;
-        socket.emit('remote_control', { target: hostId, type: 'interaction', action: 'double_click', x, y, viewerId: socket?.id });
+      if (result.ok) {
+        inviteCode.set(hostId, null);
+        accessToken.set(hostId, result.token);
+        iceRef.current = result.iceServers ?? [];
+      } else if (result.error === 'bad_code') {
+        inviteCode.set(hostId, null); // Eskimiş davet kodu her yeniden bağlanışta tekrar denenip kilitlemesin.
       }
-    }
-  };
-
-  const pressedKeys = useRef(new Set());
-
-  const handleKeyDown = (e) => {
-    if (!socket || !isConnected) return;
-    if (pressedKeys.current.has(e.key)) return; // Prevent OS auto-repeat spam
-    pressedKeys.current.add(e.key);
-
-    socket.emit('remote_control', {
-      target: hostId,
-      type: 'keyboard',
-      action: 'keydown',
-      key: e.key,
-      viewerId: socket?.id
+      return result;
     });
-  };
-
-  const handleKeyUp = (e) => {
-    if (!socket || !isConnected) return;
-    pressedKeys.current.delete(e.key);
-
-    socket.emit('remote_control', {
-      target: hostId,
-      type: 'keyboard',
-      action: 'keyup',
-      key: e.key,
-      viewerId: socket?.id
-    });
-  };
-
-  const handleFullscreen = () => {
-    if (containerRef.current) {
-      if (document.fullscreenElement) {
-        document.exitFullscreen();
-      } else {
-        if (containerRef.current.requestFullscreen) {
-          containerRef.current.requestFullscreen();
-        } else if (containerRef.current.webkitRequestFullscreen) {
-          containerRef.current.webkitRequestFullscreen();
-        }
-      }
+    const reply = await lastJoin;
+    if (!reply.ok) {
+      // Yetki kalmadı: eski bağlantının kopma olayı aşağıdaki mesajın üstüne yazmasın.
+      peerRef.current?.close();
+      peerRef.current = null;
     }
+    if (reply.ok) {
+      endedRef.current = false;
+      setMessage('');
+      setPhase((prev) => (prev === 'live' ? prev : 'waiting'));
+    } else if (reply.error === 'need_code' || reply.error === 'bad_code') {
+      setMessage(reply.error === 'bad_code' ? 'Kod yanlış ya da süresi doldu. Host ekranındaki güncel kodu girin.' : '');
+      setPhase('need_code');
+    } else {
+      setMessage(MESSAGES[reply.error] ?? 'Bağlanılamadı.');
+      setPhase('ended');
+    }
+  }, [hostId, username, device, mode]);
+
+  useEffect(() => {
+    const closePeer = () => {
+      peerRef.current?.close();
+      peerRef.current = null;
+    };
+
+    const onOffer = async ({ offer }) => {
+      closePeer();
+      setHasAudio(false);
+      const peer = new RTCPeerConnection({ iceServers: iceRef.current });
+      peerRef.current = peer;
+
+      peer.ontrack = ({ track, receiver, streams }) => {
+        // Alıcı tamponunu en aza indir (desteklemeyen tarayıcı yok sayar).
+        if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = 0;
+        if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = 0;
+        const element = track.kind === 'audio' ? audioRef.current : videoRef.current;
+        if (!element) return;
+        element.srcObject = streams[0];
+        if (track.kind === 'audio') setHasAudio(true);
+        element.play().catch(() => {}); // Sesi tarayıcı ancak dokunuştan sonra açar.
+      };
+      peer.onicecandidate = ({ candidate }) => {
+        if (candidate) socket.emit('ice_candidate', { candidate });
+      };
+      peer.onconnectionstatechange = () => {
+        if (peerRef.current !== peer) return;
+        if (peer.connectionState === 'connected') setPhase('live');
+        if (['disconnected', 'failed'].includes(peer.connectionState)) setPhase('lost');
+      };
+
+      await peer.setRemoteDescription(offer);
+      await peer.setLocalDescription(await peer.createAnswer());
+      socket.emit('answer', { answer: peer.localDescription });
+    };
+    const onCandidate = ({ candidate }) => {
+      peerRef.current?.addIceCandidate(candidate).catch(() => {});
+    };
+    const onEnded = ({ reason }) => {
+      endedRef.current = true;
+      closePeer();
+      setMessage(MESSAGES[reason] ?? 'Yayın sona erdi.');
+      setPhase('ended');
+    };
+    const onConnect = () => { if (!endedRef.current) join(); };
+
+    socket.on('offer', onOffer);
+    socket.on('ice_candidate', onCandidate);
+    socket.on('host_ended', onEnded);
+    const onMediaLost = () => setPhase('lost');
+    socket.on('media_lost', onMediaLost);
+    socket.on('connect', onConnect);
+    if (socket.connected) onConnect();
+
+    return () => {
+      socket.off('offer', onOffer);
+      socket.off('ice_candidate', onCandidate);
+      socket.off('host_ended', onEnded);
+      socket.off('media_lost', onMediaLost);
+      socket.off('connect', onConnect);
+      socket.emit('client_leave');
+      closePeer();
+    };
+  }, [join]);
+
+  useEffect(() => {
+    if (phase === 'live') containerRef.current?.focus({ preventScroll: true });
+  }, [phase]);
+
+  useEffect(() => {
+    if (!showStats || phase !== 'live' || !peerRef.current) return undefined;
+    const read = createStatsReader(peerRef.current, 'inbound-rtp');
+    read();
+    const timer = setInterval(async () => setStats(await read()), 1000);
+    return () => clearInterval(timer);
+  }, [showStats, phase]);
+
+  const toggleFullscreen = async () => {
+    const element = containerRef.current;
+    if (document.fullscreenElement) {
+      await document.exitFullscreen();
+      return;
+    }
+    // iPhone Safari'de öğe tam ekranı yok: sayfayı kaplayan görünüme geç.
+    if (!element.requestFullscreen) {
+      setImmersive((v) => !v);
+      return;
+    }
+    try {
+      await element.requestFullscreen({ navigationUI: 'hide' });
+      if (isGamer) await screen.orientation?.lock?.('landscape');
+    } catch { /* Kullanıcı ya da tarayıcı reddetti; normal görünümde devam. */ }
   };
+
+  const toggleAudio = () => {
+    const next = !audioOn;
+    audioRef.current.muted = !next;
+    if (next) audioRef.current.play().catch(() => {});
+    setAudioOn(next);
+  };
+
+  const live = phase === 'live' || phase === 'lost';
+  const leave = () => navigate('/available-hosts', { state: { username, mode, device } });
 
   return (
-    <div className="full-screen-center" style={{ padding: '2rem' }}>
-      <div className="card" style={{ width: '100%', height: 'calc(100vh - 4rem)', display: 'flex', flexDirection: 'column', padding: '1rem' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-            <button className="btn btn-secondary" style={{ padding: '0.5rem', borderRadius: '50%' }} onClick={() => navigate('/dashboard')}>
-              <ArrowLeft size={20} />
-            </button>
-            <h3 style={{ margin: 0 }}>İzleyici Modu {isConnected ? '(Bağlandı)' : '(Bağlanıyor...)'}</h3>
-          </div>
-          
-          <button className="btn btn-secondary" onClick={handleFullscreen}>
-            <Maximize size={20} /> Tam Ekran
-          </button>
-        </div>
+    <div className={immersive ? 'client-page immersive' : 'client-page'}>
+      <RemoteSurface
+        videoRef={videoRef}
+        containerRef={containerRef}
+        pointerEnabled={live && !isGamer}
+        dragMode={dragMode}
+        onSend={send}
+        className={live ? 'surface live' : 'surface'}
+      >
+        <audio ref={audioRef} autoPlay muted />
 
-        <div 
-          ref={containerRef}
-          tabIndex={0}
-          style={{ 
-            flex: 1, 
-            background: 'black', 
-            borderRadius: document.fullscreenElement ? '0' : '8px', 
-            overflow: 'hidden',
-            display: 'flex',
-            justifyContent: 'center',
-            alignItems: 'center',
-            position: 'relative',
-            touchAction: 'none',
-            outline: 'none'
-          }}
-          onMouseMove={!isGamerOnMobile ? handleMouseMove : undefined}
-          onMouseDown={!isGamerOnMobile ? handleMouseDown : undefined}
-          onMouseUp={!isGamerOnMobile ? handleMouseUp : undefined}
-          onTouchStart={!isGamerOnMobile ? handleTouchStart : undefined}
-          onTouchMove={!isGamerOnMobile ? handleTouchMove : undefined}
-          onTouchEnd={!isGamerOnMobile ? handleTouchEnd : undefined}
-          onKeyDown={handleKeyDown}
-          onKeyUp={handleKeyUp}
-        >
-          {!isConnected && <span style={{ color: 'var(--text-muted)' }}>Görüntü Bekleniyor...</span>}
-          <video 
-            ref={videoRef} 
-            autoPlay 
-            playsInline
-            muted={true}
-            style={{ 
-              width: '100%', 
-              height: '100%', 
-              objectFit: 'contain', 
-              display: isConnected ? 'block' : 'none'
-            }} 
-          />
-          {isGamerOnMobile && (
-            <VirtualGamepad />
+        <div className="toolbar">
+          <button className="tool" onClick={leave} aria-label="Geri"><ArrowLeft size={20} /></button>
+          {live && (
+            <>
+              <button className="tool" onClick={toggleFullscreen} aria-label="Tam ekran"><Maximize size={20} /></button>
+              {hasAudio && (
+                <button className="tool" onClick={toggleAudio} aria-pressed={audioOn} aria-label={audioOn ? 'Sesi kapat' : 'Sesi aç'}>
+                  {audioOn ? <Volume2 size={20} /> : <VolumeX size={20} />}
+                </button>
+              )}
+              {touch && !isGamer && (
+                <button className="tool" onClick={() => setDragMode((v) => !v)} aria-pressed={dragMode} aria-label="Sürükleme modu"><Hand size={20} /></button>
+              )}
+              {touch && !isGamer && (
+                <button className="tool" onClick={() => setShowKeyboard((v) => !v)} aria-pressed={showKeyboard} aria-label="Klavye"><Keyboard size={20} /></button>
+              )}
+              <button className="tool" onClick={() => { setStats(null); setShowStats((v) => !v); }} aria-pressed={showStats} aria-label="Bağlantı bilgisi"><Activity size={20} /></button>
+            </>
+          )}
+          {live && showStats && (
+            <span className="stats" data-testid="stats">
+              {stats
+                ? `${stats.height}p · ${stats.fps} FPS · ${stats.mbps.toFixed(1)} Mbps · tampon ${stats.bufferMs?.toFixed(0) ?? '-'} ms · ağ ${stats.rttMs?.toFixed(0) ?? '-'} ms`
+                : 'Ölçülüyor...'}
+            </span>
           )}
         </div>
-      </div>
+
+        {live && isGamer && <VirtualGamepad onSend={send} />}
+        {live && showKeyboard && <TextPanel onSend={send} onClose={() => setShowKeyboard(false)} />}
+
+        {phase !== 'live' && (
+          <div className="surface-overlay">
+            {phase === 'joining' && <p>Bağlanıyor...</p>}
+            {phase === 'waiting' && <p>Görüntü bekleniyor...</p>}
+            {phase === 'lost' && <p>Bağlantı zayıf, yeniden deneniyor...</p>}
+            {phase === 'need_code' && (
+              <form
+                className="card"
+                style={{ width: '320px', maxWidth: '90vw', padding: '1.5rem' }}
+                onKeyDown={(e) => e.stopPropagation()}
+                onKeyUp={(e) => e.stopPropagation()}
+                onSubmit={(e) => { e.preventDefault(); join(code); setCode(''); }}
+              >
+                <h3>Eşleştirme kodu</h3>
+                <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1rem' }}>Host ekranında görünen 6 haneli kodu girin.</p>
+                <input className="input-field code-input" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" aria-label="Eşleştirme kodu" autoFocus />
+                {message && <p role="alert" style={{ color: '#fca5a5', fontSize: '0.9rem', marginTop: '0.75rem' }}>{message}</p>}
+                <button className="btn btn-primary" style={{ width: '100%', marginTop: '1rem' }} disabled={code.length !== 6}>Bağlan</button>
+              </form>
+            )}
+            {phase === 'ended' && (
+              <div style={{ textAlign: 'center', padding: '1rem' }}>
+                <p style={{ marginBottom: '1rem' }}>{message}</p>
+                <button className="btn btn-primary" onClick={() => { endedRef.current = false; setPhase('joining'); join(); }}>Tekrar Dene</button>
+              </div>
+            )}
+          </div>
+        )}
+      </RemoteSurface>
     </div>
   );
 };

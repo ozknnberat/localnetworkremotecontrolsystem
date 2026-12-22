@@ -1,6 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { useSocket } from '../context/SocketContext';
-import { useParams } from 'react-router-dom';
+import { useState, useRef, useEffect } from 'react';
 import { Settings, X, RotateCcw, Eye, EyeOff } from 'lucide-react';
 
 const DEFAULT_LAYOUT = {
@@ -40,54 +38,83 @@ const DEFAULT_KEYMAP = {
 
 const AVAILABLE_KEYS = [
   'A','B','C','D','E','F','G','H','I','J','K','L','M','N','O','P','Q','R','S','T','U','V','W','X','Y','Z',
-  'Up', 'Down', 'Left', 'Right', 'Space', 'Enter', 'Escape', 'Tab', 'Shift', 'Control', 'Alt',
+  'Up', 'Down', 'Left', 'Right', 'Space', 'Enter', 'Escape', 'Tab', 
+  'LeftShift', 'LeftControl', 'LeftAlt', 'RightShift', 'RightControl', 'RightAlt', 'Backspace',
+  'F1','F2','F3','F4','F5','F6','F7','F8','F9','F10','F11','F12',
   'Num0','Num1','Num2','Num3','Num4','Num5','Num6','Num7','Num8','Num9'
 ];
 
+// Eski sürümde kaydedilen, nut.js'te karşılığı olmayan adlar.
+const KEY_ALIASES = { Shift: 'LeftShift', Control: 'LeftControl', Alt: 'LeftAlt' };
+
+const loadSaved = (name, defaults, convert = (value) => value) => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(name)) ?? {};
+    return Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key, convert(saved[key] ?? value)]));
+  } catch {
+    return defaults;
+  }
+};
+
+const save = (name, value) => {
+  try { localStorage.setItem(name, value); } catch { /* Gizli sekmede kayıt kapalı olabilir. */ }
+};
+
+// Pointer olayları her parmağı ayrı izler: joystick tutulurken tetik yanlış parmağı okumaz.
+const usePointerControl = ({ onMove, onEnd, onActiveChange }) => {
+  const pointerId = useRef(null);
+  const end = (e) => {
+    if (pointerId.current !== e.pointerId) return;
+    pointerId.current = null;
+    onActiveChange(false);
+    onEnd();
+  };
+  return {
+    onPointerDown: (e) => {
+      if (pointerId.current !== null) return;
+      pointerId.current = e.pointerId;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      onActiveChange(true);
+      onMove(e, e.currentTarget.getBoundingClientRect());
+    },
+    onPointerMove: (e) => {
+      if (pointerId.current === e.pointerId) onMove(e, e.currentTarget.getBoundingClientRect());
+    },
+    onPointerUp: end,
+    onPointerCancel: end,
+  };
+};
+
 const TriggerSlider = ({ label, onValueChange, color = 'rgba(255,255,255,0.2)', onActiveChange }) => {
   const [value, setValue] = useState(0);
-  const sliderRef = useRef(null);
-
-  const updateValue = (clientY) => {
-    if (!sliderRef.current) return;
-    const rect = sliderRef.current.getBoundingClientRect();
-    let val = 1 - (clientY - rect.top) / rect.height;
-    val = Math.max(0, Math.min(1, val));
-    setValue(val);
-    onValueChange(val);
-  };
-
-  const handleTouch = (e) => {
-    e.preventDefault();
-    onActiveChange(true);
-    updateValue(e.touches[0].clientY);
-  };
-
-  const handleTouchEnd = (e) => {
-    e.preventDefault();
-    onActiveChange(false);
-    setValue(0);
-    onValueChange(0);
-  };
+  const handlers = usePointerControl({
+    onActiveChange,
+    onMove: (e, rect) => {
+      const val = Math.max(0, Math.min(1, 1 - (e.clientY - rect.top) / rect.height));
+      setValue(val);
+      onValueChange(val);
+    },
+    onEnd: () => {
+      setValue(0);
+      onValueChange(0);
+    },
+  });
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem' }}>
       <span style={{ color: 'white', fontWeight: 'bold', fontSize: '0.9rem', textShadow: '1px 1px 2px black' }}>{label}</span>
-      <div 
-        ref={sliderRef}
-        onTouchStart={handleTouch}
-        onTouchMove={handleTouch}
-        onTouchEnd={handleTouchEnd}
-        onTouchCancel={handleTouchEnd}
+      <div
+        {...handlers}
+        data-testid={`trigger-${label}`}
         style={{
-          width: '40px', height: '120px', backgroundColor: 'rgba(0,0,0,0.4)',
+          width: '40px', height: '120px', backgroundColor: 'rgba(30, 41, 59, 0.8)',
           borderRadius: '20px', position: 'relative', overflow: 'hidden',
-          border: '2px solid rgba(255,255,255,0.1)', touchAction: 'none'
+          border: '2px solid rgba(255,255,255,0.3)', touchAction: 'none'
         }}
       >
         <div style={{
-          position: 'absolute', bottom: 0, left: 0, right: 0, height: `${value * 100}%`,
-          backgroundColor: color, transition: 'height 0.1s ease-out'
+          position: 'absolute', inset: 0, transformOrigin: 'bottom', transform: `scaleY(${value})`,
+          backgroundColor: color, pointerEvents: 'none'
         }} />
       </div>
     </div>
@@ -96,75 +123,40 @@ const TriggerSlider = ({ label, onValueChange, color = 'rgba(255,255,255,0.2)', 
 
 const Joystick = ({ id, onMove, onRelease, onActiveChange }) => {
   const [pos, setPos] = useState({ x: 0, y: 0 });
-  const moveRequestRef = useRef(null);
-
-  const updateJoystick = (touch) => {
-    const joypad = document.getElementById(id);
-    if (!joypad) return;
-
-    const rect = joypad.getBoundingClientRect();
-    const centerX = rect.left + rect.width / 2;
-    const centerY = rect.top + rect.height / 2;
-    
-    let dx = touch.clientX - centerX;
-    let dy = touch.clientY - centerY;
-    const distance = Math.sqrt(dx * dx + dy * dy);
-    const maxRadius = rect.width / 2;
-
-    if (distance > maxRadius) {
-      dx = (dx / distance) * maxRadius;
-      dy = (dy / distance) * maxRadius;
-    }
-
-    setPos({ x: dx, y: dy });
-
-    if (!moveRequestRef.current) {
-      moveRequestRef.current = requestAnimationFrame(() => {
-        onMove({ x: dx / maxRadius, y: dy / maxRadius });
-        moveRequestRef.current = null;
-      });
-    }
-  };
-
-  const handleTouch = (e) => {
-    e.preventDefault();
-    onActiveChange(true);
-    const joypad = document.getElementById(id);
-    const rect = joypad.getBoundingClientRect();
-    
-    for (let i = 0; i < e.touches.length; i++) {
-      const touch = e.touches[i];
-      if (touch.clientX >= rect.left - 50 && touch.clientX <= rect.right + 50 &&
-          touch.clientY >= rect.top - 50 && touch.clientY <= rect.bottom + 50) {
-        updateJoystick(touch);
-        break;
+  const handlers = usePointerControl({
+    onActiveChange,
+    onMove: (e, rect) => {
+      const radius = rect.width / 2;
+      let x = (e.clientX - rect.left - radius) / radius;
+      let y = (e.clientY - rect.top - radius) / radius;
+      const distance = Math.hypot(x, y);
+      if (distance > 1) {
+        x /= distance;
+        y /= distance;
       }
-    }
-  };
-
-  const handleEnd = (e) => {
-    e.preventDefault();
-    onActiveChange(false);
-    setPos({ x: 0, y: 0 });
-    onRelease();
-  };
+      setPos({ x, y });
+      // Üst bileşen yalnızca eşik aşılınca sinyal yolluyor; kare beklemeye gerek yok.
+      onMove({ x, y });
+    },
+    onEnd: () => {
+      setPos({ x: 0, y: 0 });
+      onRelease();
+    },
+  });
 
   return (
-    <div 
+    <div
       id={id}
-      onTouchStart={handleTouch}
-      onTouchMove={handleTouch}
-      onTouchEnd={handleEnd}
-      onTouchCancel={handleEnd}
+      {...handlers}
       style={{
-        width: '120px', height: '120px', borderRadius: '50%', backgroundColor: 'rgba(255, 255, 255, 0.05)',
-        border: '2px solid rgba(255, 255, 255, 0.1)', position: 'relative', pointerEvents: 'auto', touchAction: 'none'
+        width: '120px', height: '120px', borderRadius: '50%', backgroundColor: 'rgba(30, 41, 59, 0.6)',
+        border: '2px solid rgba(255, 255, 255, 0.3)', position: 'relative', pointerEvents: 'auto', touchAction: 'none'
       }}
     >
       <div style={{
         width: '50px', height: '50px', borderRadius: '50%', backgroundColor: 'rgba(255, 255, 255, 0.5)',
-        position: 'absolute', top: '50%', left: '50%', boxShadow: '0 4px 10px rgba(0,0,0,0.5)',
-        transform: `translate(calc(-50% + ${pos.x}px), calc(-50% + ${pos.y}px))`
+        position: 'absolute', top: '50%', left: '50%', boxShadow: '0 4px 10px rgba(0,0,0,0.5)', pointerEvents: 'none',
+        transform: `translate(calc(-50% + ${pos.x * 60}px), calc(-50% + ${pos.y * 60}px))`
       }} />
     </div>
   );
@@ -174,16 +166,15 @@ const GamepadButton = ({ label, onDown, onUp, style, onActiveChange }) => {
   return (
     <button 
       onPointerDown={(e) => {
-        e.target.setPointerCapture(e.pointerId);
+        e.currentTarget.setPointerCapture(e.pointerId);
         onActiveChange?.(true);
         onDown();
       }} 
-      onPointerUp={(e) => {
-        e.target.releasePointerCapture(e.pointerId);
+      onPointerUp={() => {
         onActiveChange?.(false);
         onUp();
       }} 
-      onPointerCancel={(e) => {
+      onPointerCancel={() => {
         onActiveChange?.(false);
         onUp();
       }}
@@ -199,7 +190,7 @@ const DraggableWidget = ({ id, config, updateConfig, isEditMode, globalOpacity, 
 
   if (!config.visible && !isEditMode) return null;
 
-  const handleTouchStart = (e) => {
+  const handleTouchStart = () => {
     if (!isEditMode) return;
     setIsDragging(true);
   };
@@ -207,9 +198,12 @@ const DraggableWidget = ({ id, config, updateConfig, isEditMode, globalOpacity, 
   const handleTouchMove = (e) => {
     if (!isEditMode || !isDragging) return;
     const touch = e.touches[0];
-    const newX = (touch.clientX / window.innerWidth) * 100;
-    const newY = (touch.clientY / window.innerHeight) * 100;
-    updateConfig(id, { x: newX, y: newY });
+    const area = e.currentTarget.offsetParent.getBoundingClientRect();
+    const percent = (value) => Math.max(0, Math.min(100, value * 100));
+    updateConfig(id, {
+      x: percent((touch.clientX - area.left) / area.width),
+      y: percent((touch.clientY - area.top) / area.height),
+    });
   };
 
   const handleTouchEnd = () => {
@@ -228,6 +222,7 @@ const DraggableWidget = ({ id, config, updateConfig, isEditMode, globalOpacity, 
         borderRadius: '16px',
         padding: isEditMode ? '10px' : '0',
         zIndex: isEditMode ? 2000 : 1000,
+        touchAction: 'none',
         pointerEvents: isEditMode ? 'auto' : 'none',
         transition: isEditMode || isDragging ? 'none' : 'opacity 0.2s',
       }}
@@ -345,23 +340,11 @@ const SettingsModal = ({ layout, setLayout, keyMap, setKeyMap, globalOpacity, se
   );
 };
 
-const VirtualGamepad = () => {
-  const { hostId } = useParams();
-  const { socket } = useSocket();
+const VirtualGamepad = ({ onSend }) => {
+  const [layout, setLayout] = useState(() => loadSaved('gamepad_layout_v3', DEFAULT_LAYOUT));
+  const [keyMap, setKeyMap] = useState(() => loadSaved('gamepad_keymap_v2', DEFAULT_KEYMAP, (key) => KEY_ALIASES[key] ?? key));
+  const [globalOpacity, setGlobalOpacity] = useState(() => loadSaved('gamepad_opacity_v2', { value: 0.4 }).value);
 
-  const [layout, setLayout] = useState(() => {
-    const saved = localStorage.getItem('gamepad_layout_v3');
-    return saved ? JSON.parse(saved) : DEFAULT_LAYOUT;
-  });
-  const [keyMap, setKeyMap] = useState(() => {
-    const saved = localStorage.getItem('gamepad_keymap_v2');
-    return saved ? JSON.parse(saved) : DEFAULT_KEYMAP;
-  });
-  const [globalOpacity, setGlobalOpacity] = useState(() => {
-    const saved = localStorage.getItem('gamepad_opacity');
-    return saved ? parseFloat(saved) : 0.4;
-  });
-  
   const [isEditMode, setIsEditMode] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [activeKeys, setActiveKeys] = useState({});
@@ -374,9 +357,9 @@ const VirtualGamepad = () => {
   });
 
   useEffect(() => {
-    localStorage.setItem('gamepad_layout_v3', JSON.stringify(layout));
-    localStorage.setItem('gamepad_keymap_v2', JSON.stringify(keyMap));
-    localStorage.setItem('gamepad_opacity', globalOpacity.toString());
+    save('gamepad_layout_v3', JSON.stringify(layout));
+    save('gamepad_keymap_v2', JSON.stringify(keyMap));
+    save('gamepad_opacity_v2', JSON.stringify({ value: globalOpacity }));
   }, [layout, keyMap, globalOpacity]);
 
   const updateConfig = (id, newProps) => {
@@ -384,16 +367,31 @@ const VirtualGamepad = () => {
   };
 
   const handleActive = (id, active) => {
-    setActiveKeys(prev => ({ ...prev, [id]: active }));
+    // Durum değişmediyse her dokunuşta tüm kumandayı yeniden çizme.
+    setActiveKeys(prev => (!!prev[id] === active ? prev : { ...prev, [id]: active }));
   };
 
-  const sendKey = (mappedKeyName, isPressed) => {
-    if (isEditMode) return;
-    const key = keyMap[mappedKeyName];
-    if (key && socket && hostId) {
-      socket.emit('remote_control', { target: hostId, type: 'gamepad_key', key, state: isPressed ? 'pressed' : 'released' });
+  // Basılı kontrol -> gönderilen tuş. Aynı tuşa atanmış iki kontrol (ör. R1 ve joystick yukarı = W)
+  // birbirini erken bırakmasın; atama basılıyken değişse bile doğru tuş bırakılsın.
+  const pressed = useRef(new Map());
+
+  const sendKey = (control, isPressed) => {
+    const isHeld = (key) => [...pressed.current.values()].includes(key);
+    if (isPressed) {
+      const key = keyMap[control];
+      if (isEditMode || !key || pressed.current.has(control)) return;
+      const already = isHeld(key);
+      pressed.current.set(control, key);
+      if (!already) onSend({ type: 'gamepad_key', key, state: 'pressed' });
+      return;
     }
+    const key = pressed.current.get(control);
+    if (!key) return;
+    pressed.current.delete(control);
+    if (!isHeld(key)) onSend({ type: 'gamepad_key', key, state: 'released' });
   };
+
+  useEffect(() => () => onSend({ type: 'release_all' }), [onSend]);
 
   const handleTrigger = (triggerName, val) => {
     const isPressed = val > 0.25; // Hassasiyet eşiği %25'e çekildi
@@ -500,10 +498,10 @@ const VirtualGamepad = () => {
         {/* ACTIONS */}
         <DraggableWidget id="ACTIONS" config={layout.ACTIONS} updateConfig={updateConfig} isEditMode={isEditMode} globalOpacity={globalOpacity} isActive={activeKeys['ACTIONS']}>
           <div style={{ position: 'relative', width: '120px', height: '120px' }}>
-            <GamepadButton label="Y" onDown={() => sendKey('Y', true)} onUp={() => sendKey('Y', false)} style={{ ...actionBtnStyle, top: 0, left: '35px', backgroundColor: 'rgba(250, 204, 21, 0.4)' }} onActiveChange={(a) => handleActive('ACTIONS', a)} />
-            <GamepadButton label="X" onDown={() => sendKey('X', true)} onUp={() => sendKey('X', false)} style={{ ...actionBtnStyle, top: '35px', left: 0, backgroundColor: 'rgba(59, 130, 246, 0.4)' }} onActiveChange={(a) => handleActive('ACTIONS', a)} />
-            <GamepadButton label="B" onDown={() => sendKey('B', true)} onUp={() => sendKey('B', false)} style={{ ...actionBtnStyle, top: '35px', right: 0, backgroundColor: 'rgba(239, 68, 68, 0.4)' }} onActiveChange={(a) => handleActive('ACTIONS', a)} />
-            <GamepadButton label="A" onDown={() => sendKey('A', true)} onUp={() => sendKey('A', false)} style={{ ...actionBtnStyle, bottom: 0, left: '35px', backgroundColor: 'rgba(34, 197, 94, 0.4)' }} onActiveChange={(a) => handleActive('ACTIONS', a)} />
+            <GamepadButton label="Y" onDown={() => sendKey('Y', true)} onUp={() => sendKey('Y', false)} style={{ ...actionBtnStyle, top: 0, left: '35px', backgroundColor: 'rgba(250, 204, 21, 0.8)' }} onActiveChange={(a) => handleActive('ACTIONS', a)} />
+            <GamepadButton label="X" onDown={() => sendKey('X', true)} onUp={() => sendKey('X', false)} style={{ ...actionBtnStyle, top: '35px', left: 0, backgroundColor: 'rgba(59, 130, 246, 0.8)' }} onActiveChange={(a) => handleActive('ACTIONS', a)} />
+            <GamepadButton label="B" onDown={() => sendKey('B', true)} onUp={() => sendKey('B', false)} style={{ ...actionBtnStyle, top: '35px', right: 0, backgroundColor: 'rgba(239, 68, 68, 0.8)' }} onActiveChange={(a) => handleActive('ACTIONS', a)} />
+            <GamepadButton label="A" onDown={() => sendKey('A', true)} onUp={() => sendKey('A', false)} style={{ ...actionBtnStyle, bottom: 0, left: '35px', backgroundColor: 'rgba(34, 197, 94, 0.8)' }} onActiveChange={(a) => handleActive('ACTIONS', a)} />
           </div>
         </DraggableWidget>
 
@@ -536,8 +534,8 @@ const VirtualGamepad = () => {
 };
 
 const bumperStyle = {
-  width: '80px', height: '40px', borderRadius: '8px', border: '2px solid rgba(255,255,255,0.2)',
-  backgroundColor: 'rgba(255,255,255,0.1)', color: 'white', fontWeight: 'bold', fontSize: '1.2rem'
+  width: '80px', height: '40px', borderRadius: '8px', border: '2px solid rgba(255,255,255,0.4)',
+  backgroundColor: 'rgba(30, 41, 59, 0.8)', color: 'white', fontWeight: 'bold', fontSize: '1.2rem'
 };
 
 const actionBtnStyle = {
@@ -547,8 +545,8 @@ const actionBtnStyle = {
 };
 
 const dpadBtnStyle = {
-  position: 'absolute', width: '50px', height: '50px', borderRadius: '8px', border: 'none',
-  backgroundColor: 'rgba(255, 255, 255, 0.15)', color: 'white', fontWeight: 'bold', fontSize: '1.2rem',
+  position: 'absolute', width: '50px', height: '50px', borderRadius: '8px', border: '2px solid rgba(255,255,255,0.4)',
+  backgroundColor: 'rgba(30, 41, 59, 0.8)', color: 'white', fontWeight: 'bold', fontSize: '1.2rem',
   display: 'flex', justifyContent: 'center', alignItems: 'center'
 };
 

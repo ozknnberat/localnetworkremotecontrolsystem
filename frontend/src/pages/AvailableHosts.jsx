@@ -1,16 +1,14 @@
-import React from 'react';
 import { ArrowLeft, Monitor, Radio } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { useSocket } from '../context/SocketContext';
+import { useSocket } from '../lib/socket';
 
 const AvailableHosts = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { sessions } = useSocket();
-  const { mode, device } = location.state || {};
+  const { hosts } = useSocket();
+  const { username, mode, device } = location.state || {};
 
-  // Filter only active hosts
-  const activeHosts = sessions.filter(s => s.role === 'host' && s.status === 'active');
+  const activeHosts = hosts;
 
   return (
     <div className="full-screen-center" style={{ padding: '2rem' }}>
@@ -19,7 +17,7 @@ const AvailableHosts = () => {
           <button 
             className="btn btn-secondary" 
             style={{ padding: '0.5rem', borderRadius: '50%' }}
-            onClick={() => navigate('/device-selection')}
+            onClick={() => navigate('/')}
           >
             <ArrowLeft size={24} />
           </button>
@@ -35,7 +33,7 @@ const AvailableHosts = () => {
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
               {activeHosts.map(host => (
-                <div key={host.id} style={{
+                <div key={host.hostId} style={{
                   display: 'flex',
                   justifyContent: 'space-between',
                   alignItems: 'center',
@@ -46,14 +44,11 @@ const AvailableHosts = () => {
                 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
                     <Monitor size={32} color="var(--accent-blue)" />
-                    <div>
-                      <h4 style={{ margin: 0, fontSize: '1.1rem' }}>{host.username}</h4>
-                      <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Cihaz: {host.deviceType}</span>
-                    </div>
+                    <h4 style={{ margin: 0, fontSize: '1.1rem' }}>{host.label}</h4>
                   </div>
                   <button 
                     className="btn btn-primary"
-                    onClick={() => navigate(`/client/${host.id}`, { state: { mode, device } })}
+                    onClick={() => navigate(`/client/${host.hostId}`, { state: { username, mode, device } })}
                   >
                     Bağlan
                   </button>
